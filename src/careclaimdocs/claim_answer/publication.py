@@ -6,33 +6,56 @@ def select_representatives(frame, versions):
     proof = outlet(frame, versions)
     cap = Counter()
     results = []
-    ready = sorted(frame.citeable_clauses.values(),key=lambda row: operational_priority(row,frame))
+    # Relevance decides the quota; a later-effective notice must not jump ahead
+    # of a more relevant main clause. The mandatory group only breaks ties, so a
+    # short mandatory group is reported later rather than allowed to evict the
+    # main clause.
     preferred = proof.fields.get('mandatory_group')
-    if preferred:
-        ready.sort(key=lambda row:row.group!=preferred)
-    for candidate in ready:
-        if len(results)>=frame.demand.limit:
-            break
+    ready = []
+    for candidate in list(frame.citeable_clauses.values()):
         if candidate.score < proof.min_score:
-            frame.reject(candidate.ref,'below_evidence_floor')
-        elif cap[candidate.group]>=proof.group_cap:
-            frame.reject(candidate.ref,'publication_group_limit')
+            # Weak clauses are eliminated before any slot is allocated so they
+            # cannot occupy quota that a relevant clause still needs.
+            frame.reject(candidate.ref, 'below_evidence_floor')
         else:
-            proposal = result_record(candidate,frame)
-            if not validate_proof(proposal,frame):
-                frame.reject(candidate.ref,'publication_evidence_missing')
-                continue
-            cap[candidate.group] += 1
-            results.append(proposal)
-    if len(results)<proof.fields.get('minimum_choices',0) or (preferred and not cap[preferred]):
-        frame.benefit_exclusions['coverage_below_publication_minimum'] += 1
+            ready.append(candidate)
+    ready.sort(key=lambda row: operational_priority(row, frame, preferred))
+    for candidate in ready:
+        if len(results) >= frame.demand.limit:
+            break
+        if cap[candidate.group] >= proof.group_cap:
+            frame.reject(candidate.ref, 'publication_group_limit')
+            continue
+        proposal = result_record(candidate, frame)
+        if not validate_proof(proposal, frame):
+            frame.reject(candidate.ref, 'publication_evidence_missing')
+            continue
+        cap[candidate.group] += 1
+        results.append(proposal)
+    record_shortfall(frame, proof, results, cap)
     return finalize(frame, proof, results)
 
 
-def operational_priority(option, frame):
-    at = frame.demand.at
-    request = frame.demand.claim_facts
-    return (-option.claim_facts.get('edition_stamp', 0), -len(option.claim_facts.get('citations', ())), -option.score, option.ref)
+def operational_priority(option, frame, preferred=None):
+    return (-option.score, -option.claim_facts.get('edition_stamp', 0),
+            -len(option.claim_facts.get('citations', ())),
+            option.group != preferred if preferred else False, option.ref)
+
+
+def record_shortfall(frame, proof, delivered, cap):
+    preferred = proof.fields.get('mandatory_group')
+    minimum = proof.fields.get('minimum_choices', 0)
+    missing_groups = {}
+    if preferred:
+        missing_groups[preferred] = max(0, 1 - cap[preferred])
+    missing_choices = max(0, minimum - len(delivered))
+    if any(missing_groups.values()) or missing_choices:
+        frame.benefit_exclusions['coverage_below_publication_minimum'] += 1
+        # State which group fell short and by how many entries the minimum missed.
+        frame.reimbursement_trace['publication_shortfall'] = {
+            'groups': {group: count for group, count in missing_groups.items() if count},
+            'choices': missing_choices,
+        }
 
 
 def finalize(frame, proof, delivered):

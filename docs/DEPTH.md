@@ -24,3 +24,6 @@
 | TRAP-26 | 两个调用方不能用同一旧版本各自推进发布。 | `src/careclaimdocs/desk.py` | `tests/test_release_lifecycle.py::TestReleaseLifecycle::test_stale_revision_does_not_publish` |
 | TRAP-14 | 同一批内重复业务键被一并隔离。 | `src/careclaimdocs/claim_terms/service.py` | `tests/test_claim_terms.py::TestBusinessRules::test_reject_duplicate_references` |
 | TRAP-45 | 引用的开区间位置准确保留了多字节与组合字符。 | `src/careclaimdocs/benefit_evidence/decisions.py` | `tests/test_benefit_evidence.py::TestBusinessRules::test_source_character_offsets` |
+| TRAP-55 | 紧配额下主条款按相关度保留，后生效通告不因版本新旧挤占；达标通告仍可进入。 | `src/careclaimdocs/claim_answer/publication.py` | `tests/test_claim_answer.py::TestBusinessRules::test_relevance_keeps_main_clause_ahead_of_later_notice` |
+| TRAP-56 | 低相关度弱条款在分配名额前淘汰，不先占位。 | `src/careclaimdocs/claim_answer/publication.py` | `tests/test_claim_answer.py::TestBusinessRules::test_weak_clause_does_not_consume_quota_before_relevant_one` |
+| TRAP-57 | 必选组或最低条数不足时写明缺哪组、缺几条。 | `src/careclaimdocs/claim_answer/publication.py` | `tests/test_claim_answer.py::TestBusinessRules::test_shortfall_reports_group_and_count` |

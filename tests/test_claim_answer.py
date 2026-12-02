@@ -13,9 +13,10 @@ BASE_FACTS = ('county', 'expense_at')
 CLOCK = DATA['demand']['at']
 
 
-def incoming(at=CLOCK, **claim_facts):
-    request = DATA['demand'] | {'at': at, 'facts': {name: value for name, value in DATA['demand']['facts'].items()
-                                                    if name in BASE_FACTS} | claim_facts}
+def incoming(at=CLOCK, limit=5, **claim_facts):
+    request = DATA['demand'] | {'at': at, 'limit': limit,
+                                'facts': {name: value for name, value in DATA['demand']['facts'].items()
+                                          if name in BASE_FACTS} | claim_facts}
     return CountyReview(BenefitQuestion.parse(request))
 
 
@@ -63,3 +64,59 @@ class TestBusinessRules(TestCase):
         service.evaluate(result, [dict(ROWS[0], group_cap=1)])
         self.assertEqual([row['ref'] for row in result.county_citations], ['key-c'])
         self.assertEqual(result.benefit_exclusions['publication_group_limit'], 2)
+
+    def test_relevance_keeps_main_clause_ahead_of_later_notice(self):
+        # A later-effective notice cannot displace a more relevant main clause
+        # when the quota is tight.
+        result = incoming(limit=1)
+        result.citeable_clauses = {
+            'main': BenefitClause('main', 'main', 'north', {'edition_stamp': 100}).vote('match', 3.),
+            'notice': BenefitClause('notice', 'notice', 'south', {'edition_stamp': 500}).vote('match', 2.),
+        }
+        service.evaluate(result, [ROWS[0]])
+        self.assertEqual([row['ref'] for row in result.county_citations], ['main'])
+
+    def test_relevant_later_notice_still_enters(self):
+        result = incoming(limit=2)
+        result.citeable_clauses = {
+            'main': BenefitClause('main', 'main', 'north', {'edition_stamp': 100}).vote('match', 3.),
+            'notice': BenefitClause('notice', 'notice', 'south', {'edition_stamp': 500}).vote('match', 2.5),
+        }
+        service.evaluate(result, [ROWS[0]])
+        self.assertEqual([row['ref'] for row in result.county_citations], ['main', 'notice'])
+
+    def test_weak_clause_does_not_consume_quota_before_relevant_one(self):
+        # A weak clause that still clears ordering must not take a slot a
+        # relevant clause needs; it is eliminated by the floor.
+        result = incoming(limit=1)
+        result.citeable_clauses = {
+            'weak': BenefitClause('weak', 'weak', 'south', {'edition_stamp': 900}).vote('match', -1.),
+            'strong': BenefitClause('strong', 'strong', 'north', {'edition_stamp': 100}).vote('match', 3.),
+        }
+        service.evaluate(result, [dict(ROWS[0], min_score=0)])
+        self.assertEqual(result.benefit_exclusions['below_evidence_floor'], 1)
+        self.assertEqual([row['ref'] for row in result.county_citations], ['strong'])
+
+    def test_relevance_keeps_main_clause_over_mandatory_group(self):
+        # A mandatory group cannot evict a more relevant main clause under a
+        # tight quota; the group shortfall is reported instead.
+        result = incoming(limit=1)
+        result.citeable_clauses = {
+            'main': BenefitClause('main', 'main', 'north', {}).vote('match', 3.),
+            'notice': BenefitClause('notice', 'notice', 'south', {}).vote('match', 2.),
+        }
+        service.evaluate(result, [dict(ROWS[0], mandatory_group='south', minimum_choices=1, min_score=0)])
+        self.assertEqual([row['ref'] for row in result.county_citations], ['main'])
+        self.assertEqual(result.reimbursement_trace['publication_shortfall']['groups'], {'south': 1})
+
+    def test_shortfall_reports_group_and_count(self):
+        result = incoming(limit=1)
+        result.citeable_clauses = {
+            'only': BenefitClause('only', 'only', 'south', {}).vote('match', 2.),
+        }
+        service.evaluate(result, [dict(ROWS[0], mandatory_group='north', minimum_choices=2)])
+        self.assertEqual(result.benefit_exclusions['coverage_below_publication_minimum'], 1)
+        shortfall = result.reimbursement_trace['publication_shortfall']
+        self.assertEqual(shortfall['groups'], {'north': 1})
+        self.assertEqual(shortfall['choices'], 1)
+
